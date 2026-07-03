@@ -11,11 +11,10 @@ use either::Either;
 use typst_syntax::{Span, Spanned, SyntaxNode, ast};
 use typst_utils::{DefSite, LazyHash, Static, singleton};
 
-use crate::diag::{At, BindingContext, SourceResult, StrResult, bail};
+use crate::diag::{At, BindingContext, HintedStrResult, SourceResult, StrResult, bail};
 use crate::engine::Engine;
 use crate::foundations::{
-    Args, BindingAccess, Bytes, CastInfo, Content, Context, Element, IntoArgs,
-    PluginFunc, Repr, Scope, Selector, Type, Value, cast, scope, ty,
+    Args, BindingAccess, Bytes, CastInfo, Content, Context, Dict, Element, IntoArgs, PluginFunc, Repr, Scope, Selector, Type, Value, cast, scope, ty,
 };
 
 /// A mapping from argument values to a return value.
@@ -437,6 +436,23 @@ impl Func {
             .collect::<StrResult<smallvec::SmallVec<_>>>()?;
 
         Ok(element.where_(fields))
+    }
+
+    /// Returns the scope of this function as a dictionary.
+    #[func(name = "scope")]
+    pub fn to_scope(
+        &self,
+    ) -> HintedStrResult<Dict> {
+        let Some(scope) = self.scope() else {
+            bail!(
+                "function doesn't have a scope";
+                hint: "only native, element, or pre-applied functions \
+                       have a scope";
+            );
+        };
+        Ok(scope.iter()
+        .filter_map(|(name, binding)| item.name.clone().map(|name| (name, item.value.v.clone())))
+        .collect())
     }
 }
 
