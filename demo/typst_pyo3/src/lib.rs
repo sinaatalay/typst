@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use pyo3::exceptions::{PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
+use pyo3::types::PyTuple;
 use typst_core::diag::{FileError, FileResult};
 use typst_core::foundations::{Bytes, Datetime, Label};
 use typst_core::layout::{Abs, Frame, FrameItem, Point, Rect, Transform};
@@ -11,7 +12,7 @@ use typst_core::utils::LazyHash;
 use typst_core::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
 
-#[pyclass(name = "Fr", module = "typst")]
+#[pyclass(name = "fraction", module = "typst")]
 #[derive(Clone, Debug)]
 struct PyFr {
     #[pyo3(get)]
@@ -27,25 +28,13 @@ impl PyFr {
     }
 }
 
-#[pyclass(name = "Page", module = "typst")]
+#[pyclass(name = "content", module = "typst")]
 #[derive(Clone, Debug)]
-struct PyPage {
-    document: DocumentSpec,
+struct PyContent {
+    value: ContentSpec,
 }
 
-#[pyclass(name = "Box", module = "typst")]
-#[derive(Clone, Debug)]
-struct PyBoxNode {
-    node: NodeSpec,
-}
-
-#[pyclass(name = "Grid", module = "typst")]
-#[derive(Clone, Debug)]
-struct PyGridNode {
-    node: NodeSpec,
-}
-
-#[pyclass(name = "LayoutBox", module = "typst")]
+#[pyclass(name = "_LayoutBox", module = "typst")]
 #[derive(Clone, Debug)]
 struct PyLayoutBox {
     #[pyo3(get)]
@@ -64,7 +53,7 @@ struct PyLayoutBox {
     height: f64,
 }
 
-#[pyclass(name = "LayoutFrame", module = "typst")]
+#[pyclass(name = "_LayoutFrame", module = "typst")]
 #[derive(Clone, Debug)]
 struct PyLayoutFrame {
     #[pyo3(get)]
@@ -83,52 +72,45 @@ impl PyLayoutFrame {
 }
 
 #[pyfunction]
-#[pyo3(signature = (weight = 1.0))]
-fn fr(weight: f64) -> PyFr {
-    PyFr { weight }
-}
-
-#[pyfunction]
-#[pyo3(name = "box", signature = (body, *, key = None, fill = "#d8ebff".to_string(), width = None, height = None))]
+#[pyo3(name = "box", signature = (body, *, fill = "#d8ebff".to_string(), width = None, height = None))]
 fn typst_box(
     py: Python<'_>,
     body: String,
-    key: Option<String>,
     fill: String,
     width: Option<Py<PyAny>>,
     height: Option<Py<PyAny>>,
-) -> PyResult<PyBoxNode> {
-    let key = key.unwrap_or_else(|| default_key(&body));
-    Ok(PyBoxNode {
-        node: NodeSpec::Box {
+) -> PyResult<PyContent> {
+    let key = default_key(&body);
+    Ok(PyContent {
+        value: ContentSpec::Element(ElementSpec::Box {
             key,
             body,
             fill,
             width: parse_optional_size(py, width)?,
             height: parse_optional_size(py, height)?,
-        },
+        }),
     })
 }
 
 #[pyfunction]
-#[pyo3(signature = (columns, rows, children, *, column_gutter = 0.0, row_gutter = 0.0, width = None, height = None))]
+#[pyo3(signature = (*children, columns, rows, column_gutter = 0.0, row_gutter = 0.0, width = None, height = None))]
 fn grid(
     py: Python<'_>,
+    children: &Bound<'_, PyTuple>,
     columns: Vec<Py<PyAny>>,
     rows: Vec<Py<PyAny>>,
-    children: Vec<Py<PyAny>>,
     column_gutter: f64,
     row_gutter: f64,
     width: Option<Py<PyAny>>,
     height: Option<Py<PyAny>>,
-) -> PyResult<PyGridNode> {
+) -> PyResult<PyContent> {
     let children = children
         .iter()
-        .map(|child| extract_node_spec(py, child))
+        .map(|child| extract_element_bound(&child))
         .collect::<PyResult<_>>()?;
 
-    Ok(PyGridNode {
-        node: NodeSpec::Grid {
+    Ok(PyContent {
+        value: ContentSpec::Element(ElementSpec::Grid {
             columns: parse_track_list(py, columns)?,
             rows: parse_track_list(py, rows)?,
             children,
@@ -136,7 +118,7 @@ fn grid(
             row_gutter,
             width: parse_optional_size(py, width)?,
             height: parse_optional_size(py, height)?,
-        },
+        }),
     })
 }
 
@@ -148,53 +130,62 @@ fn page(
     width: f64,
     height: f64,
     margin: f64,
-) -> PyResult<PyPage> {
-    Ok(PyPage {
-        document: DocumentSpec {
-            body: extract_node_spec(py, &body)?,
+) -> PyResult<PyContent> {
+    Ok(PyContent {
+        value: ContentSpec::Document(DocumentSpec {
+            body: extract_element_spec(py, &body)?,
             width,
             height,
             margin,
-        },
+        }),
     })
 }
 
 #[pyfunction]
-#[pyo3(signature = (document))]
-fn layout(py: Python<'_>, document: Py<PyAny>) -> PyResult<PyLayoutFrame> {
-    let document = document
+#[pyo3(name = "_layout_frame", signature = (document))]
+fn layout_frame(py: Python<'_>, document: Py<PyAny>) -> PyResult<PyLayoutFrame> {
+    let content = document
         .bind(py)
-        .extract::<PyRef<'_, PyPage>>()
-        .map_err(|_| PyTypeError::new_err("layout expects a typst.Page"))?;
-    layout_impl(&document.document)
+        .extract::<PyRef<'_, PyContent>>()
+        .map_err(|_| PyTypeError::new_err("_layout_frame expects typst.content"))?;
+
+    match &content.value {
+        ContentSpec::Document(document) => layout_impl(document),
+        ContentSpec::Element(_) => Err(PyTypeError::new_err(
+            "_layout_frame expects content produced by typst.page",
+        )),
+    }
 }
 
 #[pymodule]
 fn typst(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyFr>()?;
-    module.add_class::<PyPage>()?;
-    module.add_class::<PyBoxNode>()?;
-    module.add_class::<PyGridNode>()?;
+    module.add_class::<PyContent>()?;
     module.add_class::<PyLayoutBox>()?;
     module.add_class::<PyLayoutFrame>()?;
-    module.add_function(wrap_pyfunction!(fr, module)?)?;
     module.add_function(wrap_pyfunction!(typst_box, module)?)?;
     module.add_function(wrap_pyfunction!(grid, module)?)?;
     module.add_function(wrap_pyfunction!(page, module)?)?;
-    module.add_function(wrap_pyfunction!(layout, module)?)?;
+    module.add_function(wrap_pyfunction!(layout_frame, module)?)?;
     Ok(())
 }
 
 #[derive(Clone, Debug)]
+enum ContentSpec {
+    Element(ElementSpec),
+    Document(DocumentSpec),
+}
+
+#[derive(Clone, Debug)]
 struct DocumentSpec {
-    body: NodeSpec,
+    body: ElementSpec,
     width: f64,
     height: f64,
     margin: f64,
 }
 
 #[derive(Clone, Debug)]
-enum NodeSpec {
+enum ElementSpec {
     Box {
         key: String,
         body: String,
@@ -205,7 +196,7 @@ enum NodeSpec {
     Grid {
         columns: Vec<SizeSpec>,
         rows: Vec<SizeSpec>,
-        children: Vec<NodeSpec>,
+        children: Vec<ElementSpec>,
         column_gutter: f64,
         row_gutter: f64,
         width: Option<SizeSpec>,
@@ -369,20 +360,24 @@ fn parse_size(value: &Bound<'_, PyAny>) -> PyResult<SizeSpec> {
         return Ok(SizeSpec::Fixed { value: number });
     }
 
-    Err(PyTypeError::new_err("size must be None, a number, or typst.Fr"))
+    Err(PyTypeError::new_err("size must be None, a number, or typst.fraction"))
 }
 
-fn extract_node_spec(py: Python<'_>, value: &Py<PyAny>) -> PyResult<NodeSpec> {
-    let value = value.bind(py);
+fn extract_element_spec(py: Python<'_>, value: &Py<PyAny>) -> PyResult<ElementSpec> {
+    extract_element_bound(value.bind(py))
+}
 
-    if let Ok(node) = value.extract::<PyRef<'_, PyBoxNode>>() {
-        return Ok(node.node.clone());
-    }
-    if let Ok(node) = value.extract::<PyRef<'_, PyGridNode>>() {
-        return Ok(node.node.clone());
+fn extract_element_bound(value: &Bound<'_, PyAny>) -> PyResult<ElementSpec> {
+    if let Ok(content) = value.extract::<PyRef<'_, PyContent>>() {
+        return match &content.value {
+            ContentSpec::Element(node) => Ok(node.clone()),
+            ContentSpec::Document(_) => Err(PyTypeError::new_err(
+                "page content cannot be nested inside box or grid",
+            )),
+        };
     }
 
-    Err(PyTypeError::new_err("node must be typst.Box or typst.Grid"))
+    Err(PyTypeError::new_err("expected typst.content"))
 }
 
 fn layout_impl(document: &DocumentSpec) -> PyResult<PyLayoutFrame> {
@@ -441,10 +436,10 @@ fn layout_impl(document: &DocumentSpec) -> PyResult<PyLayoutFrame> {
     })
 }
 
-fn collect_keys(node: &NodeSpec, keys: &mut Vec<String>) {
+fn collect_keys(node: &ElementSpec, keys: &mut Vec<String>) {
     match node {
-        NodeSpec::Box { key, .. } => keys.push(key.clone()),
-        NodeSpec::Grid { children, .. } => {
+        ElementSpec::Box { key, .. } => keys.push(key.clone()),
+        ElementSpec::Grid { children, .. } => {
             for child in children {
                 collect_keys(child, keys);
             }
@@ -452,12 +447,12 @@ fn collect_keys(node: &NodeSpec, keys: &mut Vec<String>) {
     }
 }
 
-fn collect_meta(node: &NodeSpec, metas: &mut BTreeMap<String, BoxMeta>) {
+fn collect_meta(node: &ElementSpec, metas: &mut BTreeMap<String, BoxMeta>) {
     match node {
-        NodeSpec::Box { key, body, fill, .. } => {
+        ElementSpec::Box { key, body, fill, .. } => {
             metas.insert(key.clone(), BoxMeta { body: body.clone(), fill: fill.clone() });
         }
-        NodeSpec::Grid { children, .. } => {
+        ElementSpec::Grid { children, .. } => {
             for child in children {
                 collect_meta(child, metas);
             }
@@ -480,9 +475,9 @@ fn typst_source(document: &DocumentSpec) -> String {
     )
 }
 
-fn node_to_typst(node: &NodeSpec) -> String {
+fn node_to_typst(node: &ElementSpec) -> String {
     match node {
-        NodeSpec::Box { key, body, fill, width, height } => format!(
+        ElementSpec::Box { key, body, fill, width, height } => format!(
             r##"[#box(
   width: {},
   height: {},
@@ -497,7 +492,7 @@ fn node_to_typst(node: &NodeSpec) -> String {
             typst_string(body),
             key
         ),
-        NodeSpec::Grid {
+        ElementSpec::Grid {
             columns,
             rows,
             children,

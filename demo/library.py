@@ -6,8 +6,8 @@ import typst
 from PIL import Image, ImageDraw, ImageFont
 
 
-def save_png(document: typst.Page, path: str | Path) -> Path:
-    frame = typst.layout(document)
+def save_png(document: typst.content, path: str | Path) -> Path:
+    frame = getattr(typst, "_layout_frame")(document)
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
