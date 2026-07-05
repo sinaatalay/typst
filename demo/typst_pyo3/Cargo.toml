@@ -1,0 +1,17 @@
+[package]
+name = "typst_layout_bridge"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[lib]
+name = "typst"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["extension-module"] }
+typst-core = { package = "typst", path = "../../crates/typst" }
+typst-assets = { git = "https://github.com/typst/typst-assets", rev = "3284e80" }
+typst-dev-assets = { git = "https://github.com/typst/typst-dev-assets", rev = "263883b" }
+typst-layout = { path = "../../crates/typst-layout" }
